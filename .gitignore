@@ -1,5 +1,5 @@
 *.pdf
-*.org
+notizen.org
 *.csv
 .direnv
 result
