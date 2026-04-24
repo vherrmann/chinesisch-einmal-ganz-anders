@@ -8,6 +8,7 @@ from PIL import Image
 import re
 from contextlib import contextmanager
 import csv
+from pinyin import to_pinyin_basic
 
 global logpath
 logpath = None
@@ -76,12 +77,6 @@ def extract_vocab_groups(doc, target_color, dpi):
     "Returns all pages containing the target_color as a list of images represented by numpy arrays."
 
     vocab_groups = []
-
-    # # TODO: remove after testing
-    # new = fitz.open()
-    # for i in range(0, 30):
-    #     new.insert_pdf(doc, from_page=i, to_page=i)
-    # doc = new
 
     notes = extract_sticky_notes(doc)
 
@@ -220,7 +215,7 @@ def split_img_into_text_components(img, line_thickness):
 
 # restrict to numbers for numCpts
 def img_to_string(img, lang, dpi, psm, numbersp=False):
-    if lang == "chi_tra":
+    if lang == "chi_tra" or lang == "chi_sim":
         dataDir = "./tessdata_chi"
     else:
         dataDir = "./tessdata_best"
@@ -267,6 +262,15 @@ def extract_vocab_from_img(img, target_color, tolerance, dilate_pixels):
             img_to_string(charCpt, "chi_tra", dpi=dpi, psm=7)
             for charCpt in split_img_into_text_components(charSubImg, line_thickness=15)
         ]
+    # FIXME: far too unreliable
+    # with log_prefix("PinyinCpts"):
+    #     pinyinCptsTx = [
+    #         img_to_string(pinyinCpt, "chi_sim", dpi=dpi, psm=7)
+    #         for pinyinCpt in split_img_into_text_components(
+    #             pinyinSubImg, line_thickness=15
+    #         )
+    #     ]
+    pinyinCptsTx = list(map(to_pinyin_basic, charCptsTx))
     with log_prefix("GerCpts"):
         gerCptsTx = [
             img_to_string(gerCpt, "deu", dpi=dpi, psm=6)
@@ -286,16 +290,17 @@ def extract_vocab_from_img(img, target_color, tolerance, dilate_pixels):
             newGerCptsTx[-1] = newGerCptsTx[-1] + " " + gerCptTx
     gerCptsTx = newGerCptsTx
 
-    assert len(numCptsTx) == len(charCptsTx) == len(gerCptsTx), (
+    assert len(numCptsTx) == len(charCptsTx) == len(pinyinCptsTx) == len(gerCptsTx), (
         get_logpath(),
         f"Mismatch in number of components: {len(numCptsTx)} numbers, "
-        f"{len(charCptsTx)} characters, {len(gerCptsTx)} german",
+        f"{len(charCptsTx)} characters, {len(pinyinCptsTx)} pinyin, {len(gerCptsTx)} german",
         numCptsTx,
         charCptsTx,
+        pinyinCptsTx,
         gerCptsTx,
     )
 
-    return (numCptsTx, charCptsTx, gerCptsTx)
+    return (numCptsTx, charCptsTx, pinyinCptsTx, gerCptsTx)
 
 
 if __name__ == "__main__":
@@ -312,11 +317,11 @@ if __name__ == "__main__":
         pageI = int(sys.argv[int(sys.argv.index("--page")) + 1])
         img = pdf_page_to_np_array(doc[pageI], dpi)
         with log_prefix(f"Group Test"):
-            (numCptsTx, charCptsTx, gerCptsTx) = extract_vocab_from_img(
+            (numCptsTx, charCptsTx, pinyinCptsTx, gerCptsTx) = extract_vocab_from_img(
                 img, target_color, tolerance, dilate_pixels
             )
-            for n, c, g in zip(numCptsTx, charCptsTx, gerCptsTx):
-                print(f"{n}\t{c}\t\t{g}")
+            for n, c, p, g in zip(numCptsTx, charCptsTx, pinyinCptsTx, gerCptsTx):
+                print(f"{n}\t{c}\t{p}\t{g}")
         exit(0)
     except ValueError:
         None
@@ -325,31 +330,34 @@ if __name__ == "__main__":
     for i, group in enumerate(vocab_groups):
         with log_prefix(f"Group {i:03d}"):
             print(f"Group {i:03d}")
-            (numTx, charTx, gerTx) = ([], [], [])
+            (numTx, charTx, pinyinTx, gerTx) = ([], [], [], [])
             for pi, page in enumerate(group["pages"]):
                 with log_prefix(f"Page {pi:03d}"):
                     print(f"Page {pi:03d}")
                     print(get_logpath())
-                    (numCptsTx, charCptsTx, gerCptsTx) = extract_vocab_from_img(
-                        page, target_color, tolerance, dilate_pixels
+                    (numCptsTx, charCptsTx, pinyinCptsTx, gerCptsTx) = (
+                        extract_vocab_from_img(
+                            page, target_color, tolerance, dilate_pixels
+                        )
                     )
                     numTx += numCptsTx
                     charTx += charCptsTx
+                    pinyinTx += pinyinCptsTx
                     gerTx += gerCptsTx
-            for n, c, g in zip(numTx, charTx, gerTx):
-                print(f"{n}\t{c}\t\t{g}")
+            for n, c, p, g in zip(numTx, charTx, pinyinTx, gerTx):
+                print(f"{n}\t{c}\t{p}\t{g}")
             assert len(numTx) == group["count"], (
                 get_logpath(),
                 f"Expected {group['count']} entries, found {len(numTx)}",
             )
-        group["vocab"] = list(zip(numTx, charTx, gerTx))
+        group["vocab"] = list(zip(numTx, charTx, pinyinTx, gerTx))
 
     with open("vocab_extracted.csv", "w", encoding="utf-8") as csvfile:
         writer = csv.writer(csvfile)
-        writer.writerow(["Chapter", "Type", "Number", "Character", "German"])
+        writer.writerow(["Chapter", "Type", "Number", "Character", "Pinyin", "German"])
         for group in vocab_groups:
-            for n, c, g in group["vocab"]:
-                writer.writerow([group["chapter"], group["type"], n, c, g])
+            for n, c, p, g in group["vocab"]:
+                writer.writerow([group["chapter"], group["type"], n, c, p, g])
 
 # types: gr,wi,lek,üb,zu
 
